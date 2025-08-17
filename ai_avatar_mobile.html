@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
+  <title>AI Avatar – Mobile Friendly</title>
+  <style>
+    html, body { height: 100%; margin: 0; background:#0b0f1a; font-family: system-ui, sans-serif; overflow: hidden; }
+    canvas { display:block; width:100%; height:100%; }
+    .hud { position: absolute; left: 50%; bottom: 1rem; transform: translateX(-50%);
+      font-size: .9rem; line-height: 1.5; background: rgba(0,0,0,.35); padding:.6rem .8rem;
+      border: 1px solid rgba(255,255,255,.08); border-radius: .5rem; color: white; text-align:center; }
+    kbd { background:#111827; border:1px solid #374151; padding:.15rem .4rem; border-radius:.25rem; font-weight:600; font-size:.8rem; }
+    .joystick { position:absolute; bottom:2rem; left:2rem; width:100px; height:100px; background:rgba(255,255,255,.1);
+      border-radius:50%; touch-action:none; }
+    .stick { width:50px; height:50px; background:rgba(255,255,255,.4); border-radius:50%; position:absolute; top:25px; left:25px; }
+    .run-btn { position:absolute; bottom:2rem; right:2rem; width:80px; height:80px; background:rgba(255,255,255,.15);
+      border-radius:50%; border:2px solid rgba(255,255,255,.3); color:white; font-size:1rem; display:flex; align-items:center; justify-content:center; touch-action:none; }
+  </style>
+</head>
+<body>
+  <div id="viewport"></div>
+  <div class="hud">
+    <div><kbd>WASD</kbd> / Joystick – Move · <kbd>Shift</kbd> / Run Button – Run · Mouse/Touch – Look</div>
+  </div>
+  <div class="joystick" id="joystick"><div class="stick" id="stick"></div></div>
+  <div class="run-btn" id="runBtn">Run</div>
+
+  <script type="module">
+    import * as THREE from 'https://unpkg.com/three@0.161.0/build/three.module.js';
+    import { OrbitControls } from 'https://unpkg.com/three@0.161.0/examples/jsm/controls/OrbitControls.js';
+    import { GLTFLoader } from 'https://unpkg.com/three@0.161.0/examples/jsm/loaders/GLTFLoader.js';
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    document.getElementById('viewport').appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#0b0f1a');
+
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 500);
+    camera.position.set(0, 1.6, 4.5);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.enablePan = false;
+    controls.minDistance = 2;
+    controls.maxDistance = 12;
+    controls.target.set(0, 1.2, 0);
+
+    const hemi = new THREE.HemisphereLight(0xffffff, 0x223344, 0.8);
+    scene.add(hemi);
+    const dir = new THREE.DirectionalLight(0xffffff, 1.1);
+    dir.position.set(5, 10, 3);
+    dir.castShadow = true;
+    scene.add(dir);
+
+    const groundGeo = new THREE.PlaneGeometry(200, 200);
+    const groundMat = new THREE.MeshStandardMaterial({ color: 0x223, roughness: 1.0 });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    const state = { model: null, mixer: null, actions: {}, activeAction: null, velocity: new THREE.Vector3(), direction: new THREE.Vector3() };
+    const keys = { w:false, a:false, s:false, d:false, shift:false };
+
+    const onKey = (e, pressed) => {
+      if (e.code === 'KeyW') keys.w = pressed;
+      if (e.code === 'KeyA') keys.a = pressed;
+      if (e.code === 'KeyS') keys.s = pressed;
+      if (e.code === 'KeyD') keys.d = pressed;
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') keys.shift = pressed;
+    };
+    window.addEventListener('keydown', e => onKey(e, true));
+    window.addEventListener('keyup', e => onKey(e, false));
+
+    const loader = new GLTFLoader();
+    loader.load('https://threejs.org/examples/models/gltf/Soldier.glb', (gltf) => {
+      const model = gltf.scene;
+      model.traverse(obj => { if (obj.isMesh) { obj.castShadow = true; obj.receiveShadow = true; } });
+      scene.add(model);
+
+      const mixer = new THREE.AnimationMixer(model);
+      const actions = {};
+      gltf.animations.forEach((clip) => {
+        const action = mixer.clipAction(clip);
+        actions[clip.name.toLowerCase()] = action;
+      });
+      Object.values(actions).forEach(a => a.stop());
+      actions['idle']?.play();
+
+      state.model = model;
+      state.mixer = mixer;
+      state.actions = actions;
+      state.activeAction = actions['idle'];
+    });
+
+    function fadeToAction(name, duration=0.3){
+      if (!state.actions[name]) return;
+      const toAction = state.actions[name];
+      if (state.activeAction === toAction) return;
+      toAction.reset().play();
+      state.activeAction?.crossFadeTo(toAction, duration, true);
+      state.activeAction = toAction;
+    }
+
+    const camOffset = new THREE.Vector3(0,1.7,3.5);
+    function updateChaseCamera(delta){
+      if (!state.model) return;
+      const idealOffset = camOffset.clone().applyQuaternion(state.model.quaternion).add(state.model.position);
+      camera.position.lerp(idealOffset, 1 - Math.pow(0.001, delta));
+      const lookAt = state.model.position.clone(); lookAt.y += 1.2;
+      controls.target.lerp(lookAt, 1 - Math.pow(0.001, delta));
+      controls.update();
+    }
+
+    const ACCEL=9, DECEL=12, MAX_WALK=1.6, MAX_RUN=4, ROT_SPEED=6;
+    const clock = new THREE.Clock();
+    function tick(){
+      const dt = clock.getDelta();
+      state.mixer?.update(dt);
+      state.direction.set(0,0,0);
+      if (keys.w) state.direction.z -= 1;
+      if (keys.s) state.direction.z += 1;
+      if (keys.a) state.direction.x -= 1;
+      if (keys.d) state.direction.x += 1;
+      if (state.direction.lengthSq()>0) state.direction.normalize();
+      const targetSpeed = (keys.shift ? MAX_RUN : MAX_WALK) * (state.direction.length()>0?1:0);
+      const speed = state.velocity.length();
+      const accel = targetSpeed>speed?ACCEL:DECEL;
+      const newSpeed = THREE.MathUtils.clamp(speed + (targetSpeed-speed)*(1-Math.exp(-accel*dt)), 0, MAX_RUN);
+      if (state.direction.length()>0){
+        const camY = camera.getWorldDirection(new THREE.Vector3());
+        const camAngle = Math.atan2(camY.x, camY.z);
+        const moveAngle = Math.atan2(state.direction.x, state.direction.z);
+        const worldAngle = camAngle+moveAngle;
+        if (state.model){
+          const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0), worldAngle);
+          state.model.quaternion.rotateTowards(q, ROT_SPEED*dt);
+        }
+        state.velocity.set(Math.sin(worldAngle),0,Math.cos(worldAngle)).multiplyScalar(newSpeed);
+      } else {
+        const damp = Math.exp(-DECEL*dt);
+        state.velocity.multiplyScalar(damp);
+      }
+      if (state.model) state.model.position.addScaledVector(state.velocity, dt);
+      const s = state.velocity.length();
+      if (s<0.1) fadeToAction('idle',0.25);
+      else if (s<2.2) fadeToAction('walk',0.2);
+      else fadeToAction('run',0.2);
+      updateChaseCamera(dt);
+      renderer.render(scene, camera);
+      requestAnimationFrame(tick);
+    }
+    tick();
+    window.addEventListener('resize',()=>{
+      camera.aspect = window.innerWidth/window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Mobile joystick
+    const joystick = document.getElementById('joystick');
+    const stick = document.getElementById('stick');
+    let dragging = false;
+    joystick.addEventListener('touchstart', e => { dragging=true; });
+    joystick.addEventListener('touchend', e => { dragging=false; keys.w=keys.a=keys.s=keys.d=false; stick.style.left='25px'; stick.style.top='25px'; });
+    joystick.addEventListener('touchmove', e => {
+      if (!dragging) return;
+      const rect = joystick.getBoundingClientRect();
+      const touch = e.touches[0];
+      const dx = touch.clientX - (rect.left+rect.width/2);
+      const dy = touch.clientY - (rect.top+rect.height/2);
+      const angle = Math.atan2(dy, dx);
+      const dist = Math.min(Math.sqrt(dx*dx+dy*dy), rect.width/2-25);
+      const offsetX = Math.cos(angle)*dist;
+      const offsetY = Math.sin(angle)*dist;
+      stick.style.left = 25+offsetX+'px';
+      stick.style.top = 25+offsetY+'px';
+      keys.w = dy<-20; keys.s = dy>20; keys.a = dx<-20; keys.d = dx>20;
+    });
+
+    // Run button for mobile
+    const runBtn = document.getElementById('runBtn');
+    runBtn.addEventListener('touchstart', ()=> keys.shift=true);
+    runBtn.addEventListener('touchend', ()=> keys.shift=false);
+  </script>
+</body>
+</html>
